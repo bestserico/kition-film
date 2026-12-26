@@ -381,6 +381,30 @@ mod tests {
     }
 
     #[test]
+    fn extract_caption_words_on_both_sides_of_a_gap() {
+        let ms = |n| Tick::from_units(n, 1000);
+        let words = "<00:00:01.500><i>one</i> <00:00:04.500>two";
+        let (mut seq, tid) = seq_with(&[(ms(1000).0, ms(4000).0, words)]);
+        let tr = seq.caption_track_mut(tid).unwrap();
+        extract_range(tr, TimeRange::new(ms(2000), ms(1000)));
+        let cue = &tr.captions[0];
+        assert_eq!((cue.start, cue.end()), (ms(1000), ms(4000)));
+        assert_eq!(cue.text, "<00:00:01.500><i>one</i> <00:00:03.500>two", "the second word is past the shortened cue");
+    }
+
+    #[test]
+    fn extract_caption_words_when_the_cue_starts_inside_the_cut() {
+        let ms = |n| Tick::from_units(n, 1000);
+        let words = "<00:00:02.500><b>one</b> <00:00:03.000>two <00:00:03.750>three";
+        let (mut seq, tid) = seq_with(&[(ms(2500).0, ms(2000).0, words)]);
+        let tr = seq.caption_track_mut(tid).unwrap();
+        extract_range(tr, TimeRange::new(ms(2000), ms(1000)));
+        let cue = &tr.captions[0];
+        assert_eq!((cue.start, cue.end()), (ms(2000), ms(3500)));
+        assert_eq!(cue.text, "<00:00:02.000><b>one</b> two <00:00:02.750>three", "the highlights did not follow the surviving audio");
+    }
+
+    #[test]
     fn trim_and_move_clamp() {
         let (mut seq, tid) = seq_with(&[(0, 100, "a"), (150, 50, "b"), (300, 50, "c")]);
         let n = &mut 1;
