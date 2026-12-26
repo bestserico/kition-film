@@ -216,6 +216,35 @@ fn transitions_follow_cuts(before: &Sequence, after: &mut Sequence) {
     }
 }
 
+/// A non-ripple resize moves the clip's own fades, leaving other cuts in place.
+/// If the fades no longer fit, share the clip between them as for a sound cue.
+fn fit_clip_fades(track: &mut Track, clip: ClipId) {
+    let Some(range) = track.item(clip).map(TrackItem::range) else { return };
+    let (mut fade_in, mut fade_out) = (None, None);
+    for tr in &mut track.transitions {
+        match (tr.from, tr.to) {
+            (None, Some(id)) if id == clip => fade_in = Some(tr),
+            (Some(id), None) if id == clip => fade_out = Some(tr),
+            _ => {}
+        }
+    }
+    let mut head = fade_in.as_ref().map_or(Tick::ZERO, |tr| tr.duration);
+    let mut tail = fade_out.as_ref().map_or(Tick::ZERO, |tr| tr.duration);
+    let total = head + tail;
+    if total > range.duration && total > Tick::ZERO {
+        head = range.duration.mul_ratio(head.0, total.0);
+        tail = range.duration - head;
+    }
+    if let Some(tr) = fade_in {
+        tr.start = range.start;
+        tr.duration = head;
+    }
+    if let Some(tr) = fade_out {
+        tr.start = range.end() - tail;
+        tr.duration = tail;
+    }
+}
+
 fn place(track: &mut Track, item: TrackItem) {
     let idx = track.items.partition_point(|i| i.start <= item.start);
     track.items.insert(idx, item);
@@ -707,6 +736,8 @@ pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta:
             }
         }
         transitions_follow_cuts(seq, &mut work);
+    } else {
+        fit_clip_fades(track_mut(&mut work, tid)?, clip);
     }
     work.check().map_err(EditError::Other)?;
     *seq = work;
@@ -980,12 +1011,15 @@ pub fn rate_stretch(seq: &mut Sequence, clip: ClipId, edge: Edge, delta: Tick, c
         Edge::In => it.duration - d,
     };
     let speed = src_len.0 as f64 / new_dur.0 as f64;
-    let (_, it) = seq.find_item_mut(clip).ok_or(EditError::NoItem(clip))?;
+    let (tid, it) = seq.find_item_mut(clip).ok_or(EditError::NoItem(clip))?;
     if edge == Edge::In {
         it.start += d;
     }
     it.duration = new_dur;
     it.speed = speed;
+    if d != Tick::ZERO {
+        fit_clip_fades(track_mut(seq, tid)?, clip);
+    }
     Ok(speed)
 }
 
@@ -1027,6 +1061,9 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
         it.speed = speed;
         it.reverse = reverse;
         it.duration = new_dur;
+        if !ripple && delta != Tick::ZERO {
+            fit_clip_fades(track_mut(&mut work, tid)?, *clip);
+        }
         origins.push((tid, old_end, delta));
     }
     let main_from = origins.first().map(|o| o.1).unwrap_or_default();
