@@ -56,7 +56,7 @@ mod sound;
 pub mod text;
 mod view_state;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -253,12 +253,23 @@ pub struct FilmDocument {
     fonts_sought: RefCell<Option<(Weak<kition_film_engine::project::Project>, usize, usize)>>,
     /// The commands about to run, whose fonts were asked for.
     next_commands: RefCell<Vec<(String, Value)>>,
+    /// The version of the project its file holds, while the KDM state has it: what a project undone
+    /// back to the save is compared with ([`FilmDocument::settle_after`]).
+    on_file: Option<kition_kit::kdm::Version>,
+    /// The project ([`Session::epoch`]) and its revision whose unsaved content was last taken to be
+    /// written ([`KitDocument::save`]) by a host that writes later, until a save is marked: the file may
+    /// hold it, whatever is undone meanwhile.
+    writing: Cell<Option<(u64, u64)>>,
+    /// The host writes the bytes of a save after [`KitDocument::save`] returned them, while the person
+    /// goes on: a page's does. The headless host writes and marks a save within one call, so there
+    /// bytes that no mark followed were asked for alone, or their write failed: no file holds them.
+    writes_later: bool,
 }
 
 impl FilmDocument {
     /// A document as it opens: nothing named, and the person's rights over comments the host's to say.
     fn on(session: Session, name: String, services: Arc<KitServices>) -> Self {
-        Self {
+        let mut doc = Self {
             session,
             name,
             services,
@@ -267,7 +278,12 @@ impl FilmDocument {
             comment_name: None,
             fonts_sought: Default::default(),
             next_commands: Default::default(),
-        }
+            on_file: None,
+            writing: Cell::new(None),
+            writes_later: cfg!(target_arch = "wasm32"),
+        };
+        doc.note_saved();
+        doc
     }
 
     /// Asks for the fonts of the package `command` draws text with while it runs, and answers the
@@ -515,7 +531,7 @@ impl FilmDocument {
             self.services.program.settle();
         }
         let result = result.map_err(command_failure)?;
-        self.settle();
+        self.settle_after(command);
         Ok(result)
     }
 
@@ -551,6 +567,35 @@ impl FilmDocument {
         let start = if seen <= journal.len() { seen } else { seen.saturating_sub(1_000).min(journal.len()) };
         if journal.get(start..).unwrap_or_default().iter().any(|(command, _)| preview::REPLACES_DOCUMENT.contains(&command.as_str())) {
             self.preview_end();
+        }
+        self.note_saved();
+    }
+
+    /// Makes this document one whose host writes a save after taking its bytes, as a page's does.
+    #[doc(hidden)]
+    pub fn set_writes_later(&mut self) {
+        self.writes_later = true;
+    }
+
+    /// Notes the version of a project that has nothing unsaved.
+    fn note_saved(&mut self) {
+        if !self.session.is_dirty() {
+            // A trim being played is in the file, and in no version yet.
+            self.on_file = self.session.kdm().filter(|_| self.session.trim_play.dynamic.is_none()).map(|kdm| kdm.version());
+        }
+    }
+
+    /// [`Self::settle`] after `command`. A project that an Undo or a Redo makes what its file holds
+    /// has nothing unsaved: a host that takes a failed run back then keeps the document, with the
+    /// undo steps of the runs before it, where it reads the file of an unsaved one again.
+    fn settle_after(&mut self, command: &str) {
+        self.settle();
+        if !matches!(command, "edit.undo" | "edit.redo") || !self.session.is_dirty() {
+            return;
+        }
+        let (Some(saved), Some(kdm)) = (&self.on_file, self.session.kdm()) else { return };
+        if kdm.kdm_state().changes_since(saved).is_ok_and(|changes| changes.is_empty()) {
+            self.session.saved_revision = self.session.revision;
         }
     }
 }
@@ -724,7 +769,11 @@ impl KitDocument for FilmDocument {
     }
 
     fn reconcile_reread(&mut self, fresh: &Self) -> Result<bool, String> {
-        self.session.reconcile_file(&fresh.session).map_err(|error| error.to_string())
+        let read = self.session.reconcile_file(&fresh.session).map_err(|error| error.to_string())?;
+        if read {
+            self.note_saved();
+        }
+        Ok(read)
     }
 
     fn batch_settler(&self) -> Option<kition_kit::BatchSettler> {
@@ -761,12 +810,29 @@ impl KitDocument for FilmDocument {
         self.settings().map_or(0, |(_, h)| h)
     }
 
+    /// What is in the project: its sequences, the clips on their tracks and the length of the
+    /// longest sequence, `empty` with nothing on a track and nothing imported or made to place.
+    fn summary(&self) -> String {
+        let project = &self.session.project;
+        let sequences: Vec<_> = project.sequences().filter_map(|item| item.as_sequence()).collect();
+        let clips: usize = sequences.iter().flat_map(|s| s.video_tracks.iter().chain(&s.audio_tracks)).map(|track| track.items.len()).sum();
+        let longest = sequences.iter().map(|s| s.duration().seconds()).fold(0.0, f64::max);
+        if longest <= 0.0 && project.items.len() == sequences.len() {
+            return "empty".to_owned();
+        }
+        let count = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+        // To a tenth of a second, without a trailing `.0`.
+        let seconds = (longest * 10.0).round() / 10.0;
+        format!("{}, {}, {seconds} s", count(sequences.len(), "sequence"), count(clips, "clip"))
+    }
+
     fn revision(&self) -> u64 {
         self.session.revision
     }
 
     fn dirty(&self) -> bool {
-        self.session.is_dirty()
+        let undone_while_saved = |(epoch, taken): (u64, u64)| epoch == self.session.epoch && taken != self.session.revision;
+        self.session.is_dirty() || self.writing.get().is_some_and(undone_while_saved)
     }
 
     /// The program at (`x`, `y`) in sequence pixels; a frame rendered at a lower render scale is
@@ -1110,7 +1176,12 @@ impl KitDocument for FilmDocument {
     fn save(&self, _name: Option<&str>) -> Result<Vec<u8>, String> {
         // The project's content with its document id (`Session::file_bytes`): the person's view
         // is their view state (`view_state.rs`), and the history is the host's.
-        self.session.file_bytes().map_err(|error| error.to_string())
+        let bytes = self.session.file_bytes().map_err(|error| error.to_string())?;
+        // Only now: a save that failed here wrote nothing.
+        if self.writes_later && self.session.is_dirty() {
+            self.writing.set(Some((self.session.epoch, self.session.revision)));
+        }
+        Ok(bytes)
     }
 
     /// A `.kfilm` as a new document (`KitTemplates 1.0` TI1): its KDM state copied under a new id
@@ -1144,10 +1215,12 @@ impl KitDocument for FilmDocument {
     }
 
     fn mark_saved(&mut self) {
+        self.writing.set(None);
         self.session.saved_revision = self.session.revision;
         if self.session.path.is_none() {
             self.session.path = Some(self.name.clone());
         }
+        self.note_saved();
     }
 }
 
@@ -1935,18 +2008,21 @@ pub mod web {
             self.0.can_redo()
         }
 
-        /// `origin` is the KDM's commit form, the JSON array `[kind, principal, label]`.
+        /// `origin` is the KDM's commit form, the JSON array `[kind, principal, label]`; `published`
+        /// says the parameters are in the form the kit's tools list (a host's step from the tools).
         #[wasm_bindgen(js_name = executeAs)]
-        pub fn execute_as(&mut self, command: &str, params: &str, origin: &str) -> Result<String, JsError> {
+        pub fn execute_as(&mut self, command: &str, params: &str, origin: &str, published: Option<bool>) -> Result<String, JsError> {
             let params = kition_kit::parse_params(params).map_err(error)?;
             let origin =
                 kition_film_engine::Origin::decode(origin).ok_or_else(|| error(format!("origin is not [kind, principal, label]: {origin}")))?;
             // A host export on the open document or its draft never names a file.
-            let result = if command == "file.export" && crate::agent::is_agent(&origin) {
-                self.0.host_export(params)
-            } else {
-                self.0.execute_as(command, params, &origin)
-            };
+            let result = kition_kit::dispatch::in_page(origin.kind, published.unwrap_or(false), || {
+                if command == "file.export" && kition_kit::dispatch::takes_listed_form(origin.kind) {
+                    self.0.host_export(params)
+                } else {
+                    self.0.execute_as(command, params, &origin)
+                }
+            });
             result.map(|value| value.to_string()).map_err(error)
         }
 
@@ -2378,6 +2454,26 @@ pub(crate) mod tests {
         let matte = doc.execute("item.newColorMatte", json!({ "color": {"rgb": "#FF0000"}, "duration": 1016064000000_i64 })).unwrap();
         doc.execute("timeline.place", json!({ "item": matte["item"], "track": "V1", "time": 0 })).unwrap();
         doc.save(None).unwrap()
+    }
+
+    /// A save that failed before it had the file's bytes wrote none: once the edit is undone nothing is
+    /// unsaved.
+    // regressions/issue-failed-run-drops-undo
+    #[test]
+    fn a_save_that_failed_leaves_nothing_unsaved_once_undone() {
+        use kition_film_engine::project::{Bin, BinEntry, BinId};
+        let mut doc = FilmDocument::open("Edit.kfilm", &fixture()).unwrap();
+        // A page writes the bytes after it took them.
+        doc.set_writes_later();
+        doc.execute("timeline.setTrack", json!({ "track": "V1", "name": "Second" })).unwrap();
+        // Bins nested deeper than a project file holds.
+        let edited = doc.session.project.clone();
+        let nest = |inner: Vec<BinEntry>, id: u64| vec![BinEntry::Bin(Bin { id: BinId(id), name: "Bin".into(), children: inner })];
+        Arc::make_mut(&mut doc.session.project).root.children.extend((1_000_000..1_000_100).fold(Vec::new(), nest));
+        assert!(doc.save(None).is_err());
+        doc.session.project = edited;
+        assert!(doc.undo().unwrap().0);
+        assert!(!doc.dirty());
     }
 
     #[test]

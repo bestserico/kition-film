@@ -20,12 +20,15 @@
 //! written, and [`Session::fix_state`] repairs it (a selection or active sequence an undo, redo
 //! or import made dangling) exactly as it already did before KDM.
 //!
+//! What a host writes (origin `system`) or an import brings is no one's step (`Session::run_as`): the
+//! steps done and undone are the ones they were, and stepping through them on the KDM state keeps it.
+//!
 //! [`Session::edit_merged`]'s coalescing key becomes a KDM undo group ([`kdm_model::FilmSession`]
 //! counts a group's first transaction as the one undo step, the rest as none): a few separate
 //! `execute` calls of one continuous gesture (a fader drag) still undo on the KDM state as the one
 //! step the engine's own history already made them.
 
-use std::collections::HashMap;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
 use kdm_model::FilmSession;
@@ -213,12 +216,12 @@ impl Session {
     }
 
     /// [`Session::execute`] as `origin` (a person, an agent): the KDM state records the edit as
-    /// theirs, and it undoes as that KDM state's own step.
+    /// theirs, and it undoes as that KDM state's own step. A host's edit is no step
+    /// (`run_as`).
     pub fn execute_as(&mut self, id: &str, params: serde_json::Value, origin: &Origin) -> Result<serde_json::Value> {
-        let previous = self.set_origin(Some(origin.clone()));
-        let r = self.execute(id, params);
-        self.set_origin(previous);
-        r
+        // Undo and Redo step through the history itself.
+        let edits = !matches!(id, "edit.undo" | "edit.redo") && crate::commands::find(id).is_some_and(|spec| spec.journal);
+        self.run_as(id, origin, edits, |s| s.execute(id, params))
     }
 
     /// Runs `run` as one command of `origin` named `label`: the commands it executes are one undo
@@ -227,7 +230,10 @@ impl Session {
     /// whose one call is several of the engine's commands (an agent's call, which names its objects
     /// by id and writes whole values).
     pub fn execute_grouped_as<T>(&mut self, label: &str, origin: &Origin, run: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
-        let previous = self.set_origin(Some(origin.clone()));
+        self.run_as(label, origin, true, |s| s.execute_grouped(label, run))
+    }
+
+    fn execute_grouped<T>(&mut self, label: &str, run: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
         let outermost = self.exec_depth == 0;
         let history_before = (outermost && !self.scratch).then(|| self.history.mark());
         self.exec_depth += 1;
@@ -239,6 +245,97 @@ impl Session {
         }
         self.sync_persistence();
         self.previews.live.publish_project(self.project.clone());
+        result
+    }
+
+    /// Runs the command `id` as `origin`. What it changes when it is one that `edits` is a step of
+    /// the origin's undo scope; an origin without one, a host (`system`) or an import, makes no step
+    /// (Kition platform KitModel 1.1 M12a): the person's steps, done and undone, are afterwards the
+    /// ones they were, and taking them back on the KDM state keeps the change. A project the KDM
+    /// state cannot hold is undone from its own snapshots, which would drop the change, so there it
+    /// is a step like any other; and a command that opened another project leaves that one's history.
+    fn run_as<T>(&mut self, id: &str, origin: &Origin, edits: bool, run: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+        let stepless = edits && UndoScope::of(origin.kind).is_none() && self.exec_depth == 0 && !self.scratch;
+        if !stepless {
+            let previous = self.set_origin(Some(origin.clone()));
+            let result = run(self);
+            self.set_origin(previous);
+            return result;
+        }
+        if self.trim_play.active() {
+            let playing = (self.history.clone(), self.trim_play.clone(), self.state.trim_shift);
+            let plays = |trim: &crate::trim::TrimPlayback| (trim.dynamic.is_some(), trim.around.is_some());
+            // The controls of the playback itself go on with it: nothing is settled for them.
+            if self.settle_trim_playback(id).is_ok() && plays(&self.trim_play) != plays(&playing.1) {
+                return self.run_over_trim(origin, playing, run);
+            }
+        }
+        self.run_stepless(origin, run)
+    }
+
+    /// A host's call while the person plays a trim, committed for it (`playing`: the history, the
+    /// trim and its counters from before). A call that leaves the project and the edit points as they
+    /// are, a read or one that is refused, leaves the trim playing and the steps, done and undone, as
+    /// they were; one that changes them comes after the trim, which is then the person's step.
+    fn run_over_trim<T>(
+        &mut self,
+        origin: &Origin,
+        playing: (crate::History, crate::trim::TrimPlayback, crate::trim::TrimShift),
+        run: impl FnOnce(&mut Session) -> Result<T>,
+    ) -> Result<T> {
+        let (project, settled, mark) = (self.project.clone(), self.history.clone(), self.history.mark());
+        let (epoch, sequence, edits) = (self.epoch, self.state.active_sequence, self.state.edit_points.clone());
+        let previous = self.set_origin(Some(origin.clone()));
+        self.history.merge_key = None;
+        // As inside another command: nothing is written before it is known what the call does.
+        self.exec_depth += 1;
+        let result = run(self);
+        self.exec_depth -= 1;
+        if self.epoch != epoch {
+            self.sync_kdm_after_command(mark);
+            self.set_origin(previous);
+            return result;
+        }
+        self.set_origin(previous);
+        if Arc::ptr_eq(&project, &self.project) && self.state.active_sequence == sequence && self.state.edit_points == edits {
+            (self.history, self.trim_play, self.state.trim_shift) = playing;
+            return result;
+        }
+        let after = std::mem::replace(&mut self.project, project);
+        let ran = std::mem::replace(&mut self.history, settled);
+        self.run_stepless(origin, |s| {
+            let before = s.history.mark();
+            (s.project, s.history) = (after, ran);
+            s.sync_kdm_after_command(before);
+            result
+        })
+    }
+
+    /// [`Session::run_as`] for an origin without an undo scope.
+    fn run_stepless<T>(&mut self, origin: &Origin, run: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+        if self.trim_play.dynamic.is_none() {
+            // What the person did and is not written yet is theirs, and written first.
+            self.flush_kdm();
+            self.ensure_kdm_baseline();
+        }
+        let previous = self.set_origin(Some(origin.clone()));
+        let kept = self.kdm.is_some().then(|| (self.history.clone(), self.project.clone(), self.kdm_resets, self.epoch));
+        if kept.is_some() {
+            // Nor does it join the gesture the person is in.
+            self.history.merge_key = None;
+        }
+        let result = run(self);
+        if let Some((history, project, resets, epoch)) = kept
+            && (resets, epoch) == (self.kdm_resets, self.epoch)
+        {
+            self.history = history;
+            if !Arc::ptr_eq(&project, &self.project) {
+                // The steps' snapshots lack this change ([`Session::can_step`]).
+                self.history.outdate();
+                self.history.merge_key = None;
+                self.open_or_close_kdm_group(false);
+            }
+        }
         self.set_origin(previous);
         result
     }
@@ -621,8 +718,8 @@ impl Session {
 
     /// Whether the history's step on top can be taken back (`undo`) or taken again. One the KDM
     /// state does not hold goes by its own snapshot, and going back to a snapshot from before the
-    /// other scope's or a collaborator's change would take that change too: then this step and the
-    /// ones beyond it leave the history. A comment has no snapshot to go by
+    /// other scope's, a host's or a collaborator's change would take that change too: then this step
+    /// and the ones beyond it leave the history. A comment has no snapshot to go by
     /// ([`Session::lost_comment`]): its undo stays where it is, and its redo leaves the history, so
     /// that the edits after it can still be made again.
     pub(crate) fn can_step(&mut self, undo: bool) -> bool {
@@ -839,12 +936,12 @@ fn view_of(kdm: &FilmSession, floor: u64) -> Arc<Project> {
     Arc::new(project)
 }
 
-/// [`view_of`] with each bin's items and sub-bins in the order `like` (the project this session
-/// shows, or the history entry an undo or redo goes to) has them. The KDM state keeps a bin's items
-/// and its sub-bins in two lists, not how a person interleaved them (`kdm_model` reads the items,
-/// then the sub-bins), so a view alone would move every sub-bin after the items on each undo,
-/// redo or received change. What `like` lacks (a bin or item someone else added) follows, in the
-/// KDM state's order.
+/// [`view_of`] with each bin's sub-bins among its items as `like` (the project this session shows,
+/// or the history entry an undo or redo goes to) has them. The KDM state keeps a bin's items and
+/// its sub-bins in two lists, not how a person interleaved them (`kdm_model` reads the items, then
+/// the sub-bins), so a view alone would move every sub-bin after the items on each undo, redo or
+/// received change. The order within each list is the KDM state's: another's move of an item since
+/// `like` stays.
 fn arranged_view(kdm: &FilmSession, floor: u64, like: &Project) -> Arc<Project> {
     let mut project = view_of(kdm, floor);
     arrange_bin(&mut Arc::make_mut(&mut project).root, &like.root);
@@ -861,9 +958,22 @@ fn arrange_bin(bin: &mut Bin, like: &Bin) {
         BinEntry::Item(id) => Key::Item(*id),
         BinEntry::Bin(child) => Key::Bin(child.id),
     };
-    let order: HashMap<Key, usize> = like.children.iter().enumerate().map(|(at, entry)| (key(entry), at)).collect();
-    // Stable: entries `like` lacks keep the KDM state's order, after the ones it has.
-    bin.children.sort_by_key(|entry| order.get(&key(entry)).copied().unwrap_or(usize::MAX));
+    let known: HashSet<Key> = like.children.iter().map(key).collect();
+    let here: HashSet<Key> = bin.children.iter().map(key).collect();
+    let (mut bins, mut items): (VecDeque<_>, VecDeque<_>) =
+        std::mem::take(&mut bin.children).into_iter().partition(|entry| matches!(entry, BinEntry::Bin(_)));
+    for place in like.children.iter().filter(|entry| here.contains(&key(entry))) {
+        // The next entry of the place's kind that `like` has, after the ones it lacks.
+        let list = if matches!(place, BinEntry::Bin(_)) { &mut bins } else { &mut items };
+        while let Some(entry) = list.pop_front() {
+            let placed = known.contains(&key(&entry));
+            bin.children.push(entry);
+            if placed {
+                break;
+            }
+        }
+    }
+    bin.children.extend(items.into_iter().chain(bins));
     for entry in &mut bin.children {
         let BinEntry::Bin(child) = entry else { continue };
         if let Some(BinEntry::Bin(was)) = like.children.iter().find(|old| matches!(old, BinEntry::Bin(old) if old.id == child.id)) {
