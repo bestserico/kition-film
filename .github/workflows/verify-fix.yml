@@ -1,0 +1,77 @@
+name: Verify film-keys22 regression film-keys22
+on:
+  push:
+    branches: ['verify/film-keys22-4rlz-a']
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+  CARGO_TERM_COLOR: never
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: kition-film
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: kition-film
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: KitionAI/kition-sdk
+          ref: b6981ae870786dd3dd09aa4994b91ae332477340
+          path: kition-sdk
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: KitionAI/kition-resources
+          path: kition-resources
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.1"
+      - name: Check case links
+        run: |
+          npm install --prefix "$RUNNER_TEMP/verify" --ignore-scripts --no-audit --no-fund yaml@2.9.1
+          ln -s "$RUNNER_TEMP/verify/node_modules" ../kition-sdk/node_modules
+          node ../kition-sdk/tools/check-steps.mjs --repo .
+      - name: Report expected results
+        if: ${{ !cancelled() }}
+        run: node ../kition-sdk/tools/check-expected.mjs HEAD~3..HEAD~1
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !cancelled() }}
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        if: ${{ !cancelled() }}
+        run: cargo fmt --all -- --check
+      - name: Reproduce on the base with only the new regression
+        if: ${{ !cancelled() }}
+        run: |
+          git log -4 --oneline
+          git restore --source=HEAD~2 -- crates bindings
+          if cargo test --locked -p kition-film-engine --lib masks_tests::adding_a_vertex_on_the_second_key_keeps_the_mask_interpolating -- --nocapture 2>&1 | tee "$RUNNER_TEMP/before"; then
+            echo 'The regression must fail on the base'
+            exit 1
+          fi
+          grep -F 'the new corner is missing at frame 5' "$RUNNER_TEMP/before"
+          
+          grep -F '1 failed' "$RUNNER_TEMP/before"
+      - name: Test the fix and nearby behavior
+        if: ${{ !cancelled() }}
+        run: |
+          git restore --source=HEAD~1 -- crates bindings
+          git diff --exit-code
+          cargo test --locked -p kition-film-engine --lib --no-fail-fast -- masks_tests::
+          cargo test --locked -p kition-film-kit --test declarations_independent
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p kition-film-engine -p kition-film-kit --all-targets -- -D warnings
+
