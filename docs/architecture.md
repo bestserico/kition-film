@@ -460,7 +460,7 @@ stereo / mono track ──5.1 panner───┼─► 5.1 submix / 5.1 Mix ─�
 
 ### 5.1.2 Voice-over recording
 
-**Voice-over recording** (`engine::voiceover`, `audio.voiceover.*`). The record point R is the playhead, or the In point when In/Out are set (punch-in; punch-out at Out). Playback starts the pre-roll before it (C = max(0, R − pre-roll)) and the input is captured from C. When the UI's audio clock really starts, `audio.voiceover.sync` restarts the capture there. `audio.voiceover.stop` keeps the audio from R to min(stop, Out), writes a mono 32-bit float WAV `<Name> <n>.wav` (Scratch Disks ▸ Captured, else next to the project, else the data or temporary directory), imports it and overwrites it onto the record track at R as one undo step. The record track is the given one, else the record-armed one, else the first targeted one. Input goes through the `AudioInput` trait; this repository implements it with `SyntheticInput`, which produces exactly the samples the timeline asks for so recordings land sample-accurately. Voice-Over Record Settings (Source, Input channel, Name, Countdown Sound Cues, Pre-/Post-roll) are preferences (`voiceOver`). The editor does not draw the track header's microphone, its settings dialog or the countdown overlay yet. Countdown beeps (1 kHz, 100 ms, each whole second of pre-roll and at R) are mixed into playback, and playback stops at Out + post-roll.
+**Voice-over recording** (`engine::voiceover`, `audio.voiceover.*`). The record point R is the playhead, or the In point when In/Out are set (punch-in; punch-out at Out). Playback starts the pre-roll before it (C = max(0, R − pre-roll)) and the input is captured from C. When the UI's audio clock really starts, `audio.voiceover.sync` restarts the capture there. `audio.voiceover.stop` keeps the audio from R to min(stop, Out), writes a mono 32-bit float WAV `<Name> <n>.wav` (Scratch Disks ▸ Captured, else next to the project, else the data or temporary directory), imports it and overwrites it onto the record track at R as one undo step. The record track is the given one, else the record-armed one, else the first targeted one. Input goes through the `AudioInput` trait, which a host implements and installs; none does yet, and without an input `audio.voiceover.start` is refused. The tests install `SyntheticInput`, which produces exactly the samples the timeline asks for so recordings land sample-accurately. Voice-Over Record Settings (Source, Input channel, Name, Countdown Sound Cues, Pre-/Post-roll) are preferences (`voiceOver`). The editor does not draw the track header's microphone, its settings dialog or the countdown overlay yet. Countdown beeps (1 kHz, 100 ms, each whole second of pre-roll and at R) are mixed into playback, and playback stops at Out + post-roll.
 
 ### 5.1.3 Remix
 
@@ -836,7 +836,8 @@ Several people edit one project at once when the host offers live editing (Kit U
 live ports (`kdm_state/liveStart`, `liveExport`, `liveReceive`, `liveAccept`, `touchedObjects`), and
 the editor announces `live-editing` when its engine has them. Joining from the saved checkpoint
 changes nothing: a start or acknowledgement that damages nothing leaves the project alone
-(`kdm_bridge.rs`). Each person's Undo takes back only their own changes.
+(`kdm_bridge.rs`). Each person's Undo takes back only their own changes; what a host writes (origin
+`system`) is no undo step.
 
 Text merges: a title's text (the `text` field of its `Param` object), a caption's text and a
 marker's comment are KDM text, and an edit writes only the characters that differ, so two people

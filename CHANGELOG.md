@@ -44,6 +44,21 @@
   before, and it is drawn at a size that fits.
 - Playback asks for the sample rate at each start. After another sequence was opened, or its sample rate
   changed, the sound played at the wrong pitch until the editor was opened again.
+- A host's steps through the tools (`origin: "system"`) take the parameters and ids `film_commands` lists, on a file
+  that is open too, and answer the same ids. The kit read them as its editor's own calls and refused what the guide
+  shows, such as `timeline.place`.
+- The summary of a project says what is in it (`2 sequences, 14 clips, 32.5 s`, or `empty`). It was the size of the
+  picture.
+- `audio.voiceover.start` is refused where there is no audio input. It recorded a made-up signal of clicks and a tone,
+  put it on the timeline and answered success.
+- What a host changes in an open project is no undo step: Undo takes back the person's own last step and Redo stays,
+  and the host's change is kept. Undo took back the host's change, and what the person had undone was lost. A
+  host's call that only reads, or is refused, leaves the trim the person is playing alone; it ended the trim.
+- An item someone else moved within its bin stays there when you undo something of your own. Undo put the bin back in
+  the order it had before.
+- A project undone back to what was saved has nothing unsaved. It stayed unsaved, and after a run of an agent that
+  failed the project was read from its file again, which lost the undo steps of the runs before.
+- `NOTICE` names the sound decoders the kit is built with. It named two that were gone and left out three.
 - An agent can remove an effect from a freshly inspected clip. If someone edits the effects
   after inspection, the removal reports a conflict and preserves that edit.
 
