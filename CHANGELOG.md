@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- A regular trim, a rate stretch or a speed change without ripple keeps audio and video fades on the
-  new clip edges. If the fades together are longer than the clip, they shorten in proportion.
+- Trims, rolls, slides and speed changes keep audio and video fades on the new clip edges. If both
+  fades no longer fit, they shorten in proportion. A dissolve that moves with the cut now stops at the
+  edges of the two clips it joins, keeping the next shot clear.
 
 - Undoing more than 100 steps keeps a project's comments and its document id: the next save wrote a new
   document without them. An undo that could only go back past somebody else's later change is refused, and so
