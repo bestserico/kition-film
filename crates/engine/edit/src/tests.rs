@@ -406,6 +406,72 @@ fn transitions_stay_on_their_cuts() {
     fx.seq.check().unwrap();
 }
 
+// A clip at frames 10..30 with a four-frame fade in and a six-frame fade out.
+fn faded_clip(fx: &mut Fx, track: TrackId, effect: &str) -> ClipId {
+    let clip = fx.put(track, 10, 20, 10);
+    let fade = |id, start, duration, from, to| Transition {
+        id: TransitionId(id),
+        effect: kition_film_project::find_effect(effect).unwrap().instance(),
+        start: f(start),
+        duration: f(duration),
+        from,
+        to,
+        align: Default::default(),
+        reverse: false,
+    };
+    fx.seq.track_mut(track).unwrap().transitions = vec![fade(clip.0, 10, 4, None, Some(clip)), fade(clip.0 + 1, 24, 6, Some(clip), None)];
+    fx.next += 1;
+    clip
+}
+
+fn fade_ranges(fx: &Fx, track: TrackId) -> Vec<(i64, i64)> {
+    fx.seq.track(track).unwrap().transitions.iter().map(|tr| (R.frame_at(tr.start), R.frame_at(tr.end()))).collect()
+}
+
+#[test]
+fn resize_clip_fades_regular_trim() {
+    let mut fx = Fx::new();
+    let a1 = fx.a(0);
+    let clip = faded_clip(&mut fx, a1, "constantGain");
+    let next = fx.put(a1, 40, 10, 0);
+    let track = fx.seq.track_mut(a1).unwrap();
+    let mut other = track.transitions[0].clone();
+    other.id = TransitionId(1);
+    other.to = Some(next);
+    other.start = f(40);
+    track.transitions.push(other.clone());
+    let mut n = fx.next;
+    trim(&mut fx.seq, clip, Edge::In, TrimMode::Regular, f(3), &mut Fx::ctx(&mut n)).unwrap();
+    trim(&mut fx.seq, clip, Edge::Out, TrimMode::Regular, -f(4), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fade_ranges(&fx, a1), vec![(13, 17), (20, 26), (40, 44)], "trim both audio edges");
+    assert_eq!(fx.seq.track(a1).unwrap().transitions[2], other);
+}
+
+#[test]
+fn resize_clip_fades_rate_stretch() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let clip = faded_clip(&mut fx, v1, "crossDissolve");
+    let mut n = fx.next;
+    rate_stretch(&mut fx.seq, clip, Edge::In, -f(3), &mut Fx::ctx(&mut n)).unwrap();
+    rate_stretch(&mut fx.seq, clip, Edge::Out, f(5), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fade_ranges(&fx, v1), vec![(7, 11), (29, 35)], "stretch both video edges");
+}
+
+#[test]
+fn resize_clip_fades_speed_without_ripple() {
+    let mut fx = Fx::new();
+    let (a1, v1) = (fx.a(0), fx.v(0));
+    let audio = faded_clip(&mut fx, a1, "constantGain");
+    let video = faded_clip(&mut fx, v1, "crossDissolve");
+    let mut n = fx.next;
+    set_speed_group(&mut fx.seq, &[audio, video], 4.0, true, false, &mut Fx::ctx(&mut n)).unwrap();
+    for track in [a1, v1] {
+        assert_eq!(fx.spans(track), vec![(10, 5)]);
+        assert_eq!(fade_ranges(&fx, track), vec![(10, 12), (12, 15)], "fit both fades inside five frames");
+    }
+}
+
 #[test]
 fn rate_stretch_and_speed() {
     let mut fx = Fx::new();
