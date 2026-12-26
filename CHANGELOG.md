@@ -4,6 +4,7 @@
 
 - Moving a karaoke caption with `caption.setTimes` now moves its word highlights and WebVTT
   timestamps with it. Changing just the In or Out point keeps the words at their original times.
+  Extracting time inside a caption also moves the later word highlights with the audio.
 - Undoing more than 100 steps keeps a project's comments and its document id: the next save wrote a new
   document without them. An undo that could only go back past somebody else's later change is refused, and so
   is the undo of a comment once more than 100 steps came after it: the message says to delete the comment itself.

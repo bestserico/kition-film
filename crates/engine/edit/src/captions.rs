@@ -288,6 +288,22 @@ pub fn extract_range(tr: &mut CaptionTrack, range: TimeRange) {
             let left = (a - s).max(Tick::ZERO);
             let right = (e - b).max(Tick::ZERO);
             if left + right > Tick::ZERO {
+                if right > Tick::ZERO && range.duration > Tick::ZERO && c.text.contains('<') {
+                    use kition_film_project::caption::{format_timestamp, map_timestamps};
+                    // Times inside the cut meet at the join. Keep the words and styling,
+                    // but write only one highlight at that millisecond.
+                    let mut at_join = false;
+                    c.text = map_timestamps(&c.text, |time| {
+                        let time = if time < a { time } else { (time - range.duration).max(a) };
+                        if time.to_units_floor(1000) == a.to_units_floor(1000) {
+                            if at_join {
+                                return None;
+                            }
+                            at_join = true;
+                        }
+                        Some(format_timestamp(time))
+                    });
+                }
                 c.start = s.min(a);
                 c.duration = left + right;
                 out.push(c);
