@@ -412,6 +412,7 @@ features:
     status: partial
     commands: [marker.markClip, marker.markSelection, marker.markSplitVideoIn, marker.markSplitVideoOut, marker.markSplitAudioIn, marker.markSplitAudioOut, marker.goToIn, marker.goToOut, marker.goToSplitVideoIn, marker.goToSplitVideoOut, marker.goToSplitAudioIn, marker.goToSplitAudioOut, marker.clearIn, marker.clearOut, marker.clearInOut, marker.addRange, marker.addRangeInOut, marker.goNext, marker.goPrev, marker.clearCurrent, marker.clearAll, marker.showAllMarkerColors, marker.filterColors, marker.edit, marker.addChapter, marker.addFlashCue, marker.rippleSequenceMarkers, marker.copyPasteIncludesSequenceMarkers]
     paths: [crates/engine/engine/src/sequence_tools.rs, crates/engine/engine/src/source_monitor.rs, bindings/wasm/src/panels.rs, crates/engine/engine/src/project_tools.rs]
+    cases: [regressions/issue-marked-range-splits]
     target: "Premiere Pro"
     gap: "The engine has these commands; no case yet shows the area working end to end in the editor and surviving save and reopen."
     since: "2026-11-17"

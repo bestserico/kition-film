@@ -93,6 +93,24 @@ fn leaf(id: u64, fields: impl IntoIterator<Item = impl Into<String>>) -> Premise
 }
 
 #[test]
+fn marked_range_holds_all_four_split_points() {
+    let mut doc = FilmDocument::create("Edit.kfilm", 64, 36).unwrap();
+    let seq = doc.inspect().unwrap()["sequence"]["id"].clone();
+    let item = doc.execute("item.newColorMatte", json!({})).unwrap()["item"].clone();
+    let clip = doc.execute("timeline.place", json!({"item":item,"track":"V1","time":0})).unwrap()["clips"][0].clone();
+    doc.execute("marker.markSplitAudioIn", json!({"frame":2})).unwrap();
+    doc.execute("playhead.set", json!({"frame":0})).unwrap();
+    doc.execute("timeline.select", json!({"clips":[clip]})).unwrap();
+    for command in ["marker.markClip", "marker.markSelection"] {
+        let under = normalized(doc.under(command, &json!({})).unwrap().unwrap());
+        let fields = under.premises.iter().find(|p| p.id == seq).unwrap().fields.as_ref().unwrap();
+        for point in ["audioIn", "audioOut", "videoIn", "videoOut"] {
+            assert!(fields.contains(&format!("sequence.settings.split.{point}")), "{command} did not guard {point}");
+        }
+    }
+}
+
+#[test]
 fn program_marker_writes_compare_times_ranges_presence_and_assignment_inputs() {
     const SECOND: i64 = 254_016_000_000;
     let mut doc = FilmDocument::create("Edit.kfilm", 64, 36).unwrap();
