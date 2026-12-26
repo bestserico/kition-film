@@ -18,7 +18,7 @@ features:
     priority: P0
     status: has
     requirements: [AX13]
-    cases: [film.agent.observe/gap-in-out, regressions/issue-10]
+    cases: [film.agent.observe/gap-in-out, regressions/issue-10, regressions/issue-summary-is-a-size]
     since: "2026-11-17"
   - id: film.agent.act
     title: An agent trims clips in frames, places by a song's own beats and sections, and puts a new version of the song in its place
@@ -26,7 +26,7 @@ features:
     priority: P0
     status: has
     requirements: [AX13]
-    cases: [film.agent.act/trim-frames, film.agent.act/written-beats, film.agent.act/new-song-version, film.agent.act/new-item-whole, regressions/issue-beats-tempo-at-speed, regressions/issue-touching-shots-touch-in-frames, regressions/issue-insert-names-what-it-cut, regressions/issue-roll-moves-one-track, regressions/issue-refused-ripple-for-agents, regressions/issue-effect-list-unknown, regressions/issue-locked-track-for-agents, regressions/issue-caption-track-for-agents, regressions/issue-linked-clips-follow-agents, regressions/issue-insert-keeps-linked-sound, regressions/issue-new-item-keeps-heard-channels, regressions/issue-clips-deleted-together, regressions/issue-half-frame-one-way, regressions/issue-placed-sounds-as-they-are, regressions/issue-added-caption-as-stored, regressions/issue-agent-state-refresh, regressions/issue-schema-additional-properties, regressions/issue-delete-on-locked-track, regressions/issue-delete-unknown-clip, regressions/issue-ripple-gap-left-open, regressions/issue-razor-locked-track, regressions/issue-agent-place-own-start]
+    cases: [film.agent.act/trim-frames, film.agent.act/written-beats, film.agent.act/new-song-version, film.agent.act/new-item-whole, regressions/issue-beats-tempo-at-speed, regressions/issue-touching-shots-touch-in-frames, regressions/issue-insert-names-what-it-cut, regressions/issue-roll-moves-one-track, regressions/issue-refused-ripple-for-agents, regressions/issue-effect-list-unknown, regressions/issue-locked-track-for-agents, regressions/issue-caption-track-for-agents, regressions/issue-linked-clips-follow-agents, regressions/issue-insert-keeps-linked-sound, regressions/issue-new-item-keeps-heard-channels, regressions/issue-clips-deleted-together, regressions/issue-half-frame-one-way, regressions/issue-placed-sounds-as-they-are, regressions/issue-added-caption-as-stored, regressions/issue-agent-state-refresh, regressions/issue-schema-additional-properties, regressions/issue-delete-on-locked-track, regressions/issue-delete-unknown-clip, regressions/issue-ripple-gap-left-open, regressions/issue-razor-locked-track, regressions/issue-agent-place-own-start, regressions/issue-host-steps-refused]
     since: "2026-11-17"
   - id: film.agent.recover
     title: An agent fixes what the check reports
@@ -42,7 +42,7 @@ features:
     priority: P1
     status: has
     requirements: [AX13]
-    cases: [film.agent.draft/red-matte, regressions/issue-undo-two-histories, regressions/issue-undo-passed-over-history]
+    cases: [film.agent.draft/red-matte, regressions/issue-undo-two-histories, regressions/issue-undo-passed-over-history, regressions/issue-host-change-in-persons-undo, regressions/issue-failed-run-drops-undo]
     since: "2026-11-17"
   - id: film.agent.preview
     title: An agent previews a sequence at a time, or a contact sheet over a range, whatever the editor shows
@@ -255,7 +255,7 @@ features:
     commands: [clip.audioGain, clipMixer.set, mixer.setStrip, mixer.inspect]
     paths: [bindings/wasm/tests/round_trip.rs]
     target: "Premiere Pro"
-    cases: [film.audio.basics/save-reopen, regressions/issue-play-after-rate-change]
+    cases: [film.audio.basics/save-reopen, regressions/issue-play-after-rate-change, regressions/issue-notice-names-old-decoders]
     since: "2026-11-17"
   - id: film.file.recovery
     title: "Auto-save and recovery of projects"
@@ -509,8 +509,8 @@ features:
     commands: [mixer.addSubmix, mixer.setValue, mixer.touch, mixer.release, mixer.recordStart, mixer.recordStop, clipMixer.setMode, clipMixer.touch, clipMixer.release, mixer.deleteSubmix, mixer.addInsert, mixer.removeInsert, mixer.setInsert, mixer.addSend, mixer.setSend, mixer.removeSend, mixer.setKeyframe, mixer.deleteKeyframe, mixer.moveKeyframe, mixer.clearLane, mixer.writeAutomation, audioMixing.inspect, audioMixing.setType, audioMixing.clearType, audioMixing.set, audioMixing.applyPreset, audioMixing.savePreset, audioMixing.deletePreset, audioMixing.autoMatch, audioMixing.generateDucking, audio.voiceover.settings, audio.voiceover.start, audio.voiceover.sync, audio.voiceover.stop, audio.toggleScrubbing]
     paths: [crates/engine/engine/src/mixer.rs, crates/engine/engine/src/audio_mixing.rs, crates/engine/engine/src/voiceover.rs, crates/engine/engine/src/promo.rs]
     target: "Premiere Pro"
-    gap: "The engine has these commands; no case yet shows the area working end to end in the editor and surviving save and reopen."
-    cases: [regressions/issue-music-bed-ducks]
+    gap: "The engine has these commands; no case yet shows the area working end to end in the editor and surviving save and reopen. No host installs an audio input yet, so a voice-over cannot be recorded."
+    cases: [regressions/issue-music-bed-ducks, regressions/issue-voiceover-without-input]
     since: "2026-11-17"
   - id: film.project.panel
     title: "Project panel: bins, views, columns, freeform layout, metadata and the media browser"
