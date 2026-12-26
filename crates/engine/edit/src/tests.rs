@@ -810,3 +810,88 @@ fn shorter_head_closes_the_stretch_after_the_cut_on_sync_locked_tracks() {
         assert_eq!(fx.spans(v1), vec![(0, 10), (10, 10), (20, 10)], "unchanged on failure");
     }
 }
+
+fn dissolve_at(fx: &mut Fx, track: TrackId, from: ClipId, to: ClipId, cut: i64) {
+    fx.next += 1;
+    fx.seq.track_mut(track).unwrap().transitions.push(Transition {
+        id: TransitionId(fx.next),
+        effect: kition_film_project::find_effect("crossDissolve").unwrap().instance(),
+        start: f(cut - 2),
+        duration: f(4),
+        from: Some(from),
+        to: Some(to),
+        align: Default::default(),
+        reverse: false,
+    });
+}
+
+#[test]
+fn transition_clip_bounds_roll_near_the_start() {
+    let mut fx = Fx::new();
+    let v = fx.v(0);
+    let a = fx.put(v, 0, 10, 10);
+    let b = fx.put(v, 10, 10, 10);
+    dissolve_at(&mut fx, v, a, b, 10);
+    let mut n = fx.next;
+    roll(&mut fx.seq, a, b, -f(9), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.spans(v), vec![(0, 1), (1, 19)]);
+    let tr = &fx.seq.track(v).unwrap().transitions[0];
+    assert_eq!((tr.start, tr.end()), (f(0), f(3)), "roll must not start the dissolve before frame zero");
+    assert_eq!(tr.progress(f(0)), 0.0);
+}
+
+#[test]
+fn transition_clip_bounds_slide_before_another_shot() {
+    let mut fx = Fx::new();
+    let v = fx.v(0);
+    let a = fx.put(v, 0, 10, 10);
+    let b = fx.put(v, 10, 10, 10);
+    let c = fx.put(v, 20, 10, 10);
+    fx.put(v, 30, 10, 10);
+    dissolve_at(&mut fx, v, a, b, 10);
+    dissolve_at(&mut fx, v, b, c, 20);
+    let mut n = fx.next;
+    slide(&mut fx.seq, b, f(9), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.spans(v), vec![(0, 19), (19, 10), (29, 1), (30, 10)]);
+    let transitions = &fx.seq.track(v).unwrap().transitions;
+    assert_eq!((transitions[0].start, transitions[0].end()), (f(17), f(21)));
+    assert_eq!((transitions[1].start, transitions[1].end()), (f(27), f(30)), "slide must leave the next shot clear");
+    assert!(!transitions[1].range().contains(f(30)));
+}
+
+#[test]
+fn transition_clip_bounds_neighbouring_roll() {
+    let mut fx = Fx::new();
+    let v = fx.v(0);
+    let a = fx.put(v, 0, 10, 10);
+    let b = fx.put(v, 10, 10, 10);
+    let c = fx.put(v, 20, 10, 10);
+    dissolve_at(&mut fx, v, b, c, 20);
+    let mut n = fx.next;
+    roll(&mut fx.seq, a, b, f(9), &mut Fx::ctx(&mut n)).unwrap();
+    let tr = &fx.seq.track(v).unwrap().transitions[0];
+    assert_eq!((tr.start, tr.end()), (f(19), f(22)), "stationary cut must respect the new clip start");
+    assert_eq!((tr.from, tr.to), (Some(b), Some(c)));
+}
+
+#[test]
+fn transition_clip_bounds_ripple_trim() {
+    let mut fx = Fx::new();
+    let track = fx.a(0);
+    let clip = faded_clip(&mut fx, track, "constantGain");
+    let mut n = fx.next;
+    trim(&mut fx.seq, clip, Edge::Out, TrimMode::Ripple, -f(15), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fade_ranges(&fx, track), vec![(10, 12), (12, 15)], "fit fades after a ripple trim");
+}
+
+#[test]
+fn transition_clip_bounds_ripple_speed() {
+    let mut fx = Fx::new();
+    let track = fx.v(0);
+    let clip = faded_clip(&mut fx, track, "crossDissolve");
+    fx.put(track, 30, 10, 0);
+    let mut n = fx.next;
+    set_speed(&mut fx.seq, clip, 4.0, false, true, &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.spans(track), vec![(10, 5), (15, 10)]);
+    assert_eq!(fade_ranges(&fx, track), vec![(10, 12), (12, 15)], "fit fades after ripple speed change");
+}
