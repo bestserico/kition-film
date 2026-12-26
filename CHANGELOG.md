@@ -7,6 +7,8 @@
   is the undo of a comment once more than 100 steps came after it: the message says to delete the comment itself.
 - When an open project's file changes on disk and is read again, its comments come with it. The project kept
   the ones it had, and its next save took the new ones out of the file.
+- A video transition with all its clips disabled leaves lower tracks visible. A dip could still cover them
+  with a solid colour.
 - A recording with several sounds, or a sequence that edits in as its clips, placed without a track named goes
   where all of its tracks have room. Only the first track was looked at, and the others overwrote what was on
   the tracks after it.
