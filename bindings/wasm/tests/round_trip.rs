@@ -2476,21 +2476,45 @@ fn audio_mixing_types_presets_loudness_and_ducking_survive_save_and_reopen() {
 
 #[test]
 fn voice_over_recordings_survive_save_and_reopen() {
+    use kition_film_engine::{Services, Session, commands, voiceover::SyntheticInput};
+    use std::sync::{Arc, Mutex};
+
+    // FilmDocument has no input device. Record in a hosted engine session with an explicit
+    // synthetic input and hand its project and recorded WAV to the kit, as a host would.
+    #[derive(Default)]
+    struct Files(Mutex<std::collections::HashMap<String, Vec<u8>>>);
+    impl Services for Files {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            self.0.lock().unwrap().get(path).cloned().ok_or_else(|| std::io::ErrorKind::NotFound.into())
+        }
+        fn write_file(&self, path: &str, bytes: &[u8]) -> std::io::Result<()> {
+            self.0.lock().unwrap().insert(path.to_owned(), bytes.to_vec());
+            Ok(())
+        }
+    }
+
     let s = SECOND;
-    let mut doc = project();
-    // The kit records from its synthetic input: no microphone is needed.
-    let started = run(&mut doc, "audio.voiceover.start", json!({ "track": "A2", "time": s }));
+    let files = Arc::new(Files::default());
+    let mut host = Session::for_host(files.clone());
+    host.execute("file.newProject", json!({ "name": "Edit" })).unwrap();
+    host.execute("sequence.new", json!({ "name": "Cut", "width": W, "height": H, "fps": 24, "video": 2, "audio": 2 })).unwrap();
+    let start = json!({ "track": "A2", "time": s });
+    assert!(host.execute("audio.voiceover.start", start.clone()).is_err());
+    host.voiceover.input = Some(Box::new(SyntheticInput::clicks()));
+    let started = host.execute("audio.voiceover.start", start).unwrap();
     assert_eq!(started["recording"], true);
-    let stopped = run(&mut doc, "audio.voiceover.stop", json!({ "time": 2 * s }));
+    let stopped = host.execute("audio.voiceover.stop", json!({ "time": 2 * s })).unwrap();
     assert_eq!(stopped["placed"], true, "{stopped}");
+    let before = commands::inspect_sequence(&host, host.state.active_sequence.unwrap(), host.active_sequence().unwrap());
+    assert_eq!(before["audio"][1]["items"][0]["clip"], stopped["clip"]);
+    let path = stopped["path"].as_str().unwrap();
+    let recording = files.0.lock().unwrap().remove(path).unwrap();
+    let _lent = lend(&[(path, recording.as_slice())]);
+    let mut doc = FilmDocument::open("Edit.kfilm", &host.file_bytes().unwrap()).unwrap();
+    assert_eq!(clips(&doc, "audio", 1)[0], before["audio"][1]["items"][0]);
     let placed = find_clip(&doc, &stopped["clip"]);
     assert_eq!((placed["item"].clone(), placed["start"].clone(), placed["duration"].clone()), (stopped["item"].clone(), json!(s), json!(s)));
     assert_eq!(clips(&doc, "audio", 1)[0]["clip"], stopped["clip"], "the recording is on A2");
-    // The host saves the recording the engine wrote into the workspace (`take_file`), where the
-    // reopened project reads it.
-    let path = stopped["path"].as_str().unwrap().to_owned();
-    let recording = doc.take_file(&path).unwrap();
-    let _lent = lend(&[(path.as_str(), recording.as_slice())]);
     playhead(&mut doc, 0);
     assert_round_trip(&mut doc);
     assert_read_round_trip(&mut doc, "the saved project", |doc| stored(doc));
